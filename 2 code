@@ -1,0 +1,209 @@
+
+# %% Imports
+import os
+import zipfile
+import numpy as np
+import librosa
+import librosa.display
+import matplotlib.pyplot as plt
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
+from sklearn.metrics import accuracy_score, f1_score, classification_report
+from sklearn.ensemble import GradientBoostingClassifier
+import sys
+import matplotlib
+from scipy.optimize import linear_sum_assignment
+from sklearn.preprocessing import StandardScaler, LabelEncoder
+from sklearn.decomposition import PCA
+from sklearn.cluster import KMeans, DBSCAN, AgglomerativeClustering
+from sklearn.neighbors import NearestNeighbors
+from sklearn.metrics import (adjusted_rand_score, normalized_mutual_info_score, homogeneity_score,
+                             completeness_score, v_measure_score, silhouette_score)
+
+
+# %% Settings  (edit these two lines for your computer)
+ZIP_PATH = "archive.zip"                      # path to the downloaded zip, or None if you unzipped it yourself
+DATA_DIR = "barbie_vs_puppy/barbie_vs_puppy"  # folder that contains the class folders barbie/ and puppy/
+DURATION = 3                                  # seconds of audio loaded per file (as in the tutorial)
+
+
+# %% Helper functions
+def extract_zip(zip_path, target="barbie_vs_puppy"):
+    """Unzip the dataset once (skipped if the folder already exists)."""
+    if zip_path and os.path.isfile(zip_path) and not os.path.isdir(target):
+        with zipfile.ZipFile(zip_path, "r") as z:
+            z.extractall(target)
+        print("Extracted", zip_path, "->", target)
+
+
+def load_spectrograms(data_dir, duration=DURATION):
+    """Return (list of (timesteps, n_mels) dB mel-spectrograms, list of string labels)."""
+    audio_data, target_labels = [], []
+    for label in sorted(os.listdir(data_dir)):
+        label_dir = os.path.join(data_dir, label)
+        if not os.path.isdir(label_dir):
+            continue
+        for audio_file in sorted(os.listdir(label_dir)):
+            if not audio_file.lower().endswith((".wav", ".mp3", ".flac", ".ogg")):
+                continue
+            y, sr = librosa.load(os.path.join(label_dir, audio_file), duration=duration)
+            spec = librosa.feature.melspectrogram(y=y, sr=sr)       # defaults: n_fft=2048, hop=512, n_mels=128
+            spec = librosa.power_to_db(spec, ref=np.max)            # power -> decibels
+            audio_data.append(spec.T)                               # (timesteps, n_mels)
+            target_labels.append(label)
+    return audio_data, target_labels
+
+
+def pad_and_flatten(specs, max_length=None):
+    """Zero-pad every spectrogram to the same number of timesteps, then flatten to 1-D vectors."""
+    if max_length is None:
+        max_length = max(s.shape[0] for s in specs)
+    padded = [np.pad(s, ((0, max_length - s.shape[0]), (0, 0)), mode="constant") for s in specs]
+    return np.array(padded).reshape(len(padded), -1), max_length
+
+
+# %% Run the tutorial pipeline
+if __name__ == "__main__":
+    extract_zip(ZIP_PATH)
+    if not os.path.isdir(DATA_DIR):
+        raise SystemExit(f"DATA_DIR '{DATA_DIR}' not found. Download the dataset (see top of file) and fix ZIP_PATH / DATA_DIR.")
+
+    audio_data, target_labels = load_spectrograms(DATA_DIR)
+    print("Files loaded:", len(audio_data), "| classes:", sorted(set(target_labels)))
+
+    # Example spectrogram per class
+    seen = {}
+    for spec, lab in zip(audio_data, target_labels):
+        seen.setdefault(lab, spec)
+    fig, axes = plt.subplots(1, len(seen), figsize=(6 * len(seen), 4))
+    for ax, (lab, spec) in zip(np.atleast_1d(axes), seen.items()):
+        img = librosa.display.specshow(spec.T, sr=22050, hop_length=512, x_axis="time", y_axis="mel", ax=ax)
+        ax.set_title(f"Mel spectrogram: {lab}")
+        fig.colorbar(img, ax=ax, format="%+2.0f dB")
+    plt.tight_layout()
+    os.makedirs("outputs", exist_ok=True)
+    plt.savefig("outputs/part2_1_example_spectrograms.png", dpi=120)
+    plt.show()
+
+    # Encode string labels to integers (alphabetical: barbie=0, puppy=1)
+    label_encoder = LabelEncoder()
+    encoded_labels = label_encoder.fit_transform(target_labels)
+    print("Label mapping:", dict(zip(label_encoder.classes_, label_encoder.transform(label_encoder.classes_))))
+
+    # 80/20 split (same as tutorial: test_size=0.2, random_state=42)
+    X_train, X_test, y_train, y_test = train_test_split(
+        audio_data, encoded_labels, test_size=0.2, random_state=42
+    )
+
+    # Pad to the longest clip in the WHOLE dataset (as the tutorial does) and flatten
+    max_length = max(s.shape[0] for s in audio_data)
+    X_train_flat, _ = pad_and_flatten(X_train, max_length)
+    X_test_flat, _ = pad_and_flatten(X_test, max_length)
+    print("Flattened feature size per sample:", X_train_flat.shape[1])
+
+    # Gradient Boosting with default settings (random_state only) - training can take a few minutes
+    model = GradientBoostingClassifier(random_state=42)
+    model.fit(X_train_flat, y_train)
+    y_pred = model.predict(X_test_flat)
+
+    print("Accuracy: {:.4f}".format(accuracy_score(y_test, y_pred)))
+    print("F1 score: {:.4f}".format(f1_score(y_test, y_pred)))
+    print(classification_report(y_test, y_pred, target_names=label_encoder.classes_))
+    # Tutorial output for comparison: accuracy 0.7500, F1 0.8000
+
+
+os.makedirs("outputs", exist_ok=True)
+DEMO = False              # True = synthetic test data (no audio needed); False = real data
+DATA_DIR = "barbie_vs_puppy/barbie_vs_puppy"   # <-- folder containing barbie/ and puppy/ (see part2_1 for download)
+
+
+# %% Helper functions
+def get_features():
+    if DEMO:
+        rng = np.random.default_rng(0)
+        a = rng.normal(0.0, 1.0, (60, 128)) + np.linspace(0, 3, 128)
+        b = rng.normal(0.0, 1.0, (60, 128)) + np.linspace(3, 0, 128)
+        return np.vstack([a, b]), np.array(["barbie"] * 60 + ["puppy"] * 60)
+    # Same feature extraction as Part 2.1 (tutorial): mel-spectrogram (dB), zero-padded, flattened
+    from part2_1_audio_gradient_boosting import load_spectrograms, pad_and_flatten, extract_zip, ZIP_PATH
+    extract_zip(ZIP_PATH)
+    specs, labels = load_spectrograms(DATA_DIR)
+    X, _ = pad_and_flatten(specs)
+    return X, np.array(labels)
+
+
+def best_map_accuracy(y_true, clusters):
+    """Accuracy after optimally matching cluster ids to classes (Hungarian algorithm).
+    DBSCAN noise (-1) is always counted as wrong."""
+    ids = [c for c in np.unique(clusters) if c != -1]
+    classes = np.unique(y_true)
+    cost = np.zeros((len(ids), len(classes)))
+    for i, c in enumerate(ids):
+        for j, k in enumerate(classes):
+            cost[i, j] = -np.sum((clusters == c) & (y_true == k))
+    r, c = linear_sum_assignment(cost)
+    return -cost[r, c].sum() / len(y_true)
+
+
+def suggest_eps(Xs, k=5):
+    """Heuristic: eps = knee of the sorted k-distance curve (use the 90th percentile as a simple proxy)."""
+    d, _ = NearestNeighbors(n_neighbors=k).fit(Xs).kneighbors(Xs)
+    kd = np.sort(d[:, -1])
+    plt.figure(figsize=(6, 4)); plt.plot(kd); plt.xlabel("points sorted"); plt.ylabel(f"{k}-NN distance")
+    plt.title("k-distance plot (choose eps at the 'elbow')"); plt.tight_layout()
+    plt.savefig("outputs/part2_2_kdistance.png", dpi=120); plt.show()
+    return float(np.percentile(kd, 90))
+
+
+# %% Load features and scale
+X, labels = get_features()
+y_true = LabelEncoder().fit_transform(labels)
+print("Features:", X.shape, "| true class counts:", np.bincount(y_true))
+
+# Cluster on standardised features (distance-based methods need comparable scales)
+Xs = StandardScaler().fit_transform(X)
+if Xs.shape[1] > 100:
+    # flattened spectrograms have ~16,000 features; distances become meaningless in that many dimensions,
+    # so keep the 50 strongest PCA components (unsupervised - labels are not used)
+    Xs = PCA(n_components=min(50, Xs.shape[0] - 1), random_state=0).fit_transform(Xs)
+    print("PCA-reduced features:", Xs.shape)
+eps = suggest_eps(Xs, k=5)
+print("DBSCAN eps chosen from k-distance plot: %.2f" % eps)
+
+# %% K-Means, DBSCAN, Agglomerative
+models = {
+    "K-Means":       KMeans(n_clusters=2, n_init=10, random_state=42),
+    "DBSCAN":        DBSCAN(eps=eps, min_samples=5),
+    "Agglomerative": AgglomerativeClustering(n_clusters=2, linkage="ward"),
+}
+
+rows, assignments = [], {}
+for name, m in models.items():
+    cl = m.fit_predict(Xs)
+    assignments[name] = cl
+    n_clusters = len(set(cl)) - (1 if -1 in cl else 0)
+    n_noise = int(np.sum(cl == -1))
+    sil = silhouette_score(Xs, cl) if n_clusters > 1 else float("nan")
+    rows.append((name, n_clusters, n_noise, best_map_accuracy(y_true, cl),
+                 adjusted_rand_score(y_true, cl), normalized_mutual_info_score(y_true, cl),
+                 homogeneity_score(y_true, cl), completeness_score(y_true, cl),
+                 v_measure_score(y_true, cl), sil))
+    print(f"\n{name}: clusters={n_clusters}, noise points={n_noise}")
+    ids = sorted(set(cl))
+    print("  rows = true class (0/1), columns = cluster id", ids)
+    print(np.array([[np.sum((y_true == t) & (cl == c)) for c in ids] for t in np.unique(y_true)]))
+
+hdr = ["Method", "#clust", "#noise", "Acc(map)", "ARI", "NMI", "Homog", "Compl", "V-meas", "Silh"]
+print("\n" + " ".join(f"{h:>13s}" for h in hdr))
+for r in rows:
+    print(f"{r[0]:>13s} {r[1]:>13d} {r[2]:>13d} " + " ".join(f"{v:13.3f}" for v in r[3:]))
+
+# %% Plot clusters vs true labels
+# 2-D PCA view: true labels vs each clustering
+emb = PCA(n_components=2, random_state=0).fit_transform(Xs)
+fig, axes = plt.subplots(1, 4, figsize=(18, 4))
+axes[0].scatter(emb[:, 0], emb[:, 1], c=y_true, cmap="coolwarm", s=18); axes[0].set_title("True labels")
+for ax, (name, cl) in zip(axes[1:], assignments.items()):
+    ax.scatter(emb[:, 0], emb[:, 1], c=cl, cmap="viridis", s=18); ax.set_title(name)
+plt.tight_layout(); plt.savefig("outputs/part2_2_clustering_comparison.png", dpi=120); plt.show()
+print("\nSaved outputs/part2_2_clustering_comparison.png")
